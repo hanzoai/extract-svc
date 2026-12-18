@@ -17,7 +17,7 @@ import (
 	"github.com/hanzoai/extract-svc/pkg/auth"
 	"github.com/hanzoai/extract-svc/pkg/extract"
 
-	metric "github.com/luxfi/metric"
+	metric "lux.network/metric"
 )
 
 // MaxUploadBytes is the hard cap on POST bodies. 25 MB per the contract.
