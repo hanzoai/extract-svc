@@ -66,3 +66,58 @@ func TestExpIssAndAudAreRequired(t *testing.T) {
 		}
 	})
 }
+
+func TestAudienceIsACommaSeparatedList(t *testing.T) {
+	sk := newKey(t)
+	url := akpServer(t, authz.PublicJWK("k1", sk.PublicKey())).URL
+	token := func(aud any) string {
+		c := claims()
+		c["aud"] = aud
+		return jws(t, hdr("ML-DSA-65", "k1"), c, mldsaSig(t, sk))
+	}
+
+	for name, list := range map[string]string{
+		"two items":               "svc-a,svc-b",
+		"spaces and tabs":         " \tsvc-a ,\t svc-b\t",
+		"empty items are ignored": ",,svc-a,, ,svc-b,",
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, err := New(url, testIssuer, list)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, aud := range []any{"svc-a", "svc-b", []string{"other", "svc-b"}} {
+				if _, err := v.Verify(token(aud)); err != nil {
+					t.Fatalf("aud %v refused under %q: %v", aud, list, err)
+				}
+			}
+			for _, aud := range []any{"svc-c", "", []string{"svc-c", "svc-d"}, "svc-a,svc-b"} {
+				if _, err := v.Verify(token(aud)); !errors.Is(err, ErrWrongAudience) {
+					t.Fatalf("aud %v under %q: %v", aud, list, err)
+				}
+			}
+		})
+	}
+
+	for name, list := range map[string]string{
+		"empty":           "",
+		"only commas":     ",,,",
+		"only whitespace": " \t , \t ",
+	} {
+		t.Run("refused: "+name, func(t *testing.T) {
+			if _, err := New(url, testIssuer, list); !errors.Is(err, ErrNoPin) {
+				t.Fatalf("a verifier was built from audience %q: %v", list, err)
+			}
+		})
+	}
+
+	t.Run("a lookalike space is part of the item", func(t *testing.T) {
+		v, err := New(url, testIssuer, "\u00a0svc-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := v.Verify(token("svc-a")); !errors.Is(err, ErrWrongAudience) {
+			t.Fatalf("a no-break space was trimmed: %v", err)
+		}
+	})
+}

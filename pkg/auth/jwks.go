@@ -19,6 +19,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -58,10 +59,10 @@ type Claims struct {
 
 // Verifier is safe for concurrent use. Construct via New().
 type Verifier struct {
-	jwksURL  string
-	issuer   string
-	audience string
-	httpc    *http.Client
+	jwksURL   string
+	issuer    string
+	audiences []string
+	httpc     *http.Client
 
 	mu      sync.RWMutex
 	keys    map[string]crypto.PublicKey
@@ -74,21 +75,23 @@ type Verifier struct {
 }
 
 // New returns a verifier that accepts only tokens whose iss is issuer and whose
-// aud names audience. Both are required: a verifier that skips either check
-// accepts a token minted for another service.
+// aud names one of audience, a comma-separated list (spaces and tabs around an
+// item are dropped, empty items are ignored). Both are required: a verifier that
+// skips either check accepts a token minted for another service.
 func New(jwksURL, issuer, audience string) (*Verifier, error) {
-	if issuer == "" || audience == "" {
+	audiences := audienceList(audience)
+	if issuer == "" || len(audiences) == 0 {
 		return nil, ErrNoPin
 	}
 	if jwksURL == "" {
 		jwksURL = DefaultJWKSURL
 	}
 	return &Verifier{
-		jwksURL:  jwksURL,
-		issuer:   issuer,
-		audience: audience,
-		httpc:    &http.Client{Timeout: httpFetchTimeout},
-		floor:    jwksRefetchFloor,
+		jwksURL:   jwksURL,
+		issuer:    issuer,
+		audiences: audiences,
+		httpc:     &http.Client{Timeout: httpFetchTimeout},
+		floor:     jwksRefetchFloor,
 	}, nil
 }
 
@@ -175,20 +178,33 @@ func (v *Verifier) Verify(token string) (*Claims, error) {
 	if c.Issuer != v.issuer {
 		return nil, ErrWrongIssuer
 	}
-	if !audienceNames(c.Audience, v.audience) {
+	if !audienceNames(c.Audience, v.audiences) {
 		return nil, ErrWrongAudience
 	}
 	return c, nil
 }
 
-// audienceNames reports whether aud, a string or an array of strings, holds want.
-func audienceNames(aud any, want string) bool {
+// audienceList splits a comma-separated list, trimming ASCII space and tab
+// around each item and dropping the empty ones.
+func audienceList(list string) []string {
+	var out []string
+	for _, item := range strings.Split(list, ",") {
+		if item = strings.Trim(item, " \t"); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+// audienceNames reports whether aud, a string or an array of strings, holds any of want.
+func audienceNames(aud any, want []string) bool {
+	holds := func(s string) bool { return slices.Contains(want, s) }
 	switch a := aud.(type) {
 	case string:
-		return a == want
+		return holds(a)
 	case []any:
 		for _, e := range a {
-			if s, ok := e.(string); ok && s == want {
+			if s, ok := e.(string); ok && holds(s) {
 				return true
 			}
 		}

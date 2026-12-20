@@ -32,7 +32,7 @@ Format detection is by magic bytes, not filename. Filenames are advisory only.
 All routes are under `/v1/`. Auth is required on extraction endpoints: bearer
 JWT issued by Hanzo IAM, verified against the IAM JWKS (`IAM_JWKS_URL`,
 default `https://hanzo.id/v1/iam/.well-known/jwks`). A token needs `exp`, `iss` equal to
-`IAM_ISSUER` and `aud` naming `IAM_AUDIENCE`; the service refuses to start without both.
+`IAM_ISSUER` and `aud` naming any one of `IAM_AUDIENCE`, a comma-separated list; the service refuses to start without both.
 RS256 and RS512 are accepted; HS* and `none` are rejected.
 
 ### `GET /v1/health`
@@ -97,7 +97,7 @@ All error responses are `{"error":"..."}` JSON.
 | `LISTEN_ADDR` | `:4004` |
 | `IAM_JWKS_URL` | `https://hanzo.id/v1/iam/.well-known/jwks` |
 | `IAM_ISSUER` | required: the `iss` every token carries |
-| `IAM_AUDIENCE` | required: the `aud` every token names |
+| `IAM_AUDIENCE` | required: comma-separated list of the `aud` values accepted (one per caller client); a token naming any one is admitted |
 
 ## Build & run
 
@@ -126,7 +126,7 @@ containers:
     - name: IAM_ISSUER
       value: https://hanzo.id
     - name: IAM_AUDIENCE
-      value: <the IAM application client id>
+      value: <IAM application client id>[,<another client id>]
   readinessProbe:
     httpGet: { path: /v1/health, port: 4004 }
   resources:
