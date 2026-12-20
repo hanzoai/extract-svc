@@ -31,8 +31,8 @@ Format detection is by magic bytes, not filename. Filenames are advisory only.
 
 All routes are under `/v1/`. Auth is required on extraction endpoints: bearer
 JWT issued by Hanzo IAM, verified against the IAM JWKS (`IAM_JWKS_URL`,
-default `https://hanzo.id/v1/iam/.well-known/jwks`). A token needs `exp`, `iss` equal to
-`IAM_ISSUER` and `aud` naming any one of `IAM_AUDIENCE`, a comma-separated list; the service refuses to start without both.
+default `https://hanzo.ai/v1/iam/.well-known/jwks`). A token needs `exp`, `iss` equal to any one of
+`IAM_ISSUER` and `aud` naming any one of `IAM_AUDIENCE`, each a comma-separated list matched exactly; the service refuses to start without both.
 Only ML-DSA-65 is accepted; every other alg, `none` and HS* included, is rejected.
 
 ### `GET /v1/health`
@@ -95,8 +95,8 @@ All error responses are `{"error":"..."}` JSON.
 | Env | Default |
 | --- | --- |
 | `LISTEN_ADDR` | `:4004` |
-| `IAM_JWKS_URL` | `https://hanzo.id/v1/iam/.well-known/jwks` |
-| `IAM_ISSUER` | required: the `iss` every token carries |
+| `IAM_JWKS_URL` | `https://hanzo.ai/v1/iam/.well-known/jwks` |
+| `IAM_ISSUER` | required: comma-separated list of the `iss` values accepted (the platform issuer, `https://hanzo.ai`, and `https://hanzo.id` while it moves); a token naming any one is admitted, an organization issuer such as `https://hanzo.ai/<org>` is not |
 | `IAM_AUDIENCE` | required: comma-separated list of the `aud` values accepted (one per caller client); a token naming any one is admitted |
 
 ## Build & run
@@ -122,9 +122,9 @@ containers:
   ports: [{containerPort: 4004}]
   env:
     - name: IAM_JWKS_URL
-      value: https://hanzo.id/v1/iam/.well-known/jwks
+      value: https://hanzo.ai/v1/iam/.well-known/jwks
     - name: IAM_ISSUER
-      value: https://hanzo.id
+      value: https://hanzo.ai,https://hanzo.id
     - name: IAM_AUDIENCE
       value: <IAM application client id>[,<another client id>]
   readinessProbe:
