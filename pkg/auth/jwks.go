@@ -53,8 +53,10 @@ type Claims struct {
 
 // Verifier is safe for concurrent use. Construct via New().
 type Verifier struct {
-	jwksURL string
-	httpc   *http.Client
+	jwksURL  string
+	issuer   string
+	audience string
+	httpc    *http.Client
 
 	mu      sync.RWMutex
 	keys    map[string]crypto.PublicKey
@@ -66,15 +68,23 @@ type Verifier struct {
 	lastErr error     // that fetch's outcome
 }
 
-func New(jwksURL string) *Verifier {
+// New returns a verifier that accepts only tokens whose iss is issuer and whose
+// aud names audience. Both are required: a verifier that skips either check
+// accepts a token minted for another service.
+func New(jwksURL, issuer, audience string) (*Verifier, error) {
+	if issuer == "" || audience == "" {
+		return nil, ErrNoPin
+	}
 	if jwksURL == "" {
 		jwksURL = DefaultJWKSURL
 	}
 	return &Verifier{
-		jwksURL: jwksURL,
-		httpc:   &http.Client{Timeout: httpFetchTimeout},
-		floor:   jwksRefetchFloor,
-	}
+		jwksURL:  jwksURL,
+		issuer:   issuer,
+		audience: audience,
+		httpc:    &http.Client{Timeout: httpFetchTimeout},
+		floor:    jwksRefetchFloor,
+	}, nil
 }
 
 var (
@@ -82,6 +92,10 @@ var (
 	ErrBadToken      = errors.New("malformed token")
 	ErrBadSignature  = errors.New("invalid signature")
 	ErrExpired       = errors.New("token expired")
+	ErrNoExpiry      = errors.New("token has no exp")
+	ErrWrongIssuer   = errors.New("token issuer not accepted")
+	ErrWrongAudience = errors.New("token audience not accepted")
+	ErrNoPin         = errors.New("issuer and audience are both required")
 	ErrUnknownKey    = errors.New("unknown signing key")
 	ErrAlgNotAllowed = errors.New("alg not allowed")
 )
@@ -96,7 +110,7 @@ func (v *Verifier) FromRequest(r *http.Request) (*Claims, error) {
 }
 
 // Verify parses the JWT, locates the signing key by `kid`, and
-// validates ML-DSA-65. exp is enforced; iat is informational.
+// validates ML-DSA-65. exp, iss and aud are required; iat is informational.
 func (v *Verifier) Verify(token string) (*Claims, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -146,10 +160,34 @@ func (v *Verifier) Verify(token string) (*Claims, error) {
 	if err := json.Unmarshal(payloadB, &c.Raw); err != nil {
 		return nil, fmt.Errorf("%w: claims raw: %v", ErrBadToken, err)
 	}
-	if c.Expires > 0 && time.Now().Unix() >= c.Expires {
+	if c.Expires <= 0 {
+		return nil, ErrNoExpiry
+	}
+	if time.Now().Unix() >= c.Expires {
 		return nil, ErrExpired
 	}
+	if c.Issuer != v.issuer {
+		return nil, ErrWrongIssuer
+	}
+	if !audienceNames(c.Audience, v.audience) {
+		return nil, ErrWrongAudience
+	}
 	return c, nil
+}
+
+// audienceNames reports whether aud, a string or an array of strings, holds want.
+func audienceNames(aud any, want string) bool {
+	switch a := aud.(type) {
+	case string:
+		return a == want
+	case []any:
+		for _, e := range a {
+			if s, ok := e.(string); ok && s == want {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // lookupKey returns the key published under kid. The set is fetched again when

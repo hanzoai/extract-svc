@@ -30,6 +30,8 @@ const FetchTimeout = 20 * time.Second
 type Config struct {
 	Version       string
 	JWKSURL       string
+	Issuer        string // iss every token must carry
+	Audience      string // aud every token must name
 	Logger        *slog.Logger
 	URLFetchAllow func(url string) bool // optional; defaults to allow all https://
 	Now           func() time.Time      // injectable for tests
@@ -42,7 +44,11 @@ type Server struct {
 	httpc    *http.Client
 }
 
-func New(cfg Config) *Server {
+func New(cfg Config) (*Server, error) {
+	verifier, err := auth.New(cfg.JWKSURL, cfg.Issuer, cfg.Audience)
+	if err != nil {
+		return nil, err
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
@@ -51,7 +57,7 @@ func New(cfg Config) *Server {
 	}
 	s := &Server{
 		cfg:      cfg,
-		verifier: auth.New(cfg.JWKSURL),
+		verifier: verifier,
 		mux:      http.NewServeMux(),
 		httpc:    &http.Client{Timeout: FetchTimeout},
 	}
@@ -61,7 +67,7 @@ func New(cfg Config) *Server {
 	// /v1/metrics is unauthed — scrapers (kube-prometheus, vmagent) hit
 	// it without credentials. Same convention as collab and team-go.
 	s.mux.Handle("GET /v1/metrics", metric.NewHTTPHandler(metric.DefaultGatherer, metric.HandlerOpts{}))
-	return s
+	return s, nil
 }
 
 func (s *Server) Handler() http.Handler { return s.mux }

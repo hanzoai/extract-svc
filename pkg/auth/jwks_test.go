@@ -11,10 +11,12 @@ import (
 func TestVerifyHappy(t *testing.T) {
 	priv := newKey(t)
 	srv := akpServer(t, authz.PublicJWK("k1", priv.PublicKey()))
-	v := New(srv.URL)
+	v := newVerifier(t, srv.URL)
 	tok := signMLDSA(t, priv, "k1", map[string]any{
 		"sub":   "u1",
 		"email": "z@hanzo.ai",
+		"iss":   testIssuer,
+		"aud":   testAudience,
 		"exp":   time.Now().Add(time.Hour).Unix(),
 	})
 	c, err := v.Verify(tok)
@@ -29,9 +31,11 @@ func TestVerifyHappy(t *testing.T) {
 func TestVerifyExpired(t *testing.T) {
 	priv := newKey(t)
 	srv := akpServer(t, authz.PublicJWK("k1", priv.PublicKey()))
-	v := New(srv.URL)
+	v := newVerifier(t, srv.URL)
 	tok := signMLDSA(t, priv, "k1", map[string]any{
 		"sub": "u1",
+		"iss": testIssuer,
+		"aud": testAudience,
 		"exp": time.Now().Add(-time.Minute).Unix(),
 	})
 	_, err := v.Verify(tok)
@@ -43,8 +47,8 @@ func TestVerifyExpired(t *testing.T) {
 func TestVerifyTamperedSig(t *testing.T) {
 	priv := newKey(t)
 	srv := akpServer(t, authz.PublicJWK("k1", priv.PublicKey()))
-	v := New(srv.URL)
-	tok := signMLDSA(t, priv, "k1", map[string]any{"sub": "u1", "exp": time.Now().Add(time.Hour).Unix()})
+	v := newVerifier(t, srv.URL)
+	tok := signMLDSA(t, priv, "k1", map[string]any{"sub": "u1", "iss": testIssuer, "aud": testAudience, "exp": time.Now().Add(time.Hour).Unix()})
 	// flip a byte in the signature segment
 	parts := strings.Split(tok, ".")
 	sigBytes, _ := b64.DecodeString(parts[2])
@@ -60,8 +64,8 @@ func TestVerifyTamperedSig(t *testing.T) {
 func TestVerifyUnknownKid(t *testing.T) {
 	priv := newKey(t)
 	srv := akpServer(t, authz.PublicJWK("k1", priv.PublicKey()))
-	v := New(srv.URL)
-	tok := signMLDSA(t, priv, "k2", map[string]any{"sub": "u1", "exp": time.Now().Add(time.Hour).Unix()})
+	v := newVerifier(t, srv.URL)
+	tok := signMLDSA(t, priv, "k2", map[string]any{"sub": "u1", "iss": testIssuer, "aud": testAudience, "exp": time.Now().Add(time.Hour).Unix()})
 	_, err := v.Verify(tok)
 	if err == nil {
 		t.Fatal("expected unknown key")
@@ -69,7 +73,7 @@ func TestVerifyUnknownKid(t *testing.T) {
 }
 
 func TestVerifyRejectsHS256(t *testing.T) {
-	v := New("http://127.0.0.1:0")
+	v := newVerifier(t, "http://127.0.0.1:0")
 	// minimal HS256 token shell — should be rejected on alg before fetch.
 	header := b64.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
 	payload := b64.EncodeToString([]byte(`{"sub":"x"}`))

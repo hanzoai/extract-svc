@@ -58,7 +58,7 @@ func age(v *Verifier, d time.Duration) {
 func TestUnknownKidFetchesAtMostOncePerFloor(t *testing.T) {
 	first, late := newKey(t), newKey(t)
 	pub := newPublisher(t, authz.PublicJWK("k1", first.PublicKey()))
-	v := New(pub.URL)
+	v := newVerifier(t, pub.URL)
 
 	if _, err := v.Verify(signMLDSA(t, first, "k1", claims())); err != nil {
 		t.Fatal(err)
@@ -95,7 +95,7 @@ func TestFailedFetchStartsTheFloorToo(t *testing.T) {
 	sk := newKey(t)
 	pub := newPublisher(t, authz.PublicJWK("k1", sk.PublicKey()))
 	pub.down.Store(true)
-	v := New(pub.URL)
+	v := newVerifier(t, pub.URL)
 	for range 20 {
 		if _, err := v.Verify(signMLDSA(t, sk, "k1", claims())); err == nil {
 			t.Fatal("a token verified with no key set")
@@ -109,7 +109,7 @@ func TestFailedFetchStartsTheFloorToo(t *testing.T) {
 func TestSetOlderThanTheBoundIsNotServed(t *testing.T) {
 	sk := newKey(t)
 	pub := newPublisher(t, authz.PublicJWK("k1", sk.PublicKey()))
-	v := New(pub.URL)
+	v := newVerifier(t, pub.URL)
 	if _, err := v.Verify(signMLDSA(t, sk, "k1", claims())); err != nil {
 		t.Fatal(err)
 	}
