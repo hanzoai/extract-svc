@@ -34,14 +34,22 @@ func main() {
 
 	addr := envOr("LISTEN_ADDR", ":4004")
 	jwks := envOr("IAM_JWKS_URL", auth.DefaultJWKSURL)
+	issuer := envOr("IAM_ISSUER", "")
+	audience := envOr("IAM_AUDIENCE", "")
 	logger.Info("starting extract",
-		"version", Version, "addr", addr, "jwks", jwks)
+		"version", Version, "addr", addr, "jwks", jwks, "issuer", issuer, "audience", audience)
 
-	s := server.New(server.Config{
-		Version: Version,
-		JWKSURL: jwks,
-		Logger:  logger,
+	s, err := server.New(server.Config{
+		Version:  Version,
+		JWKSURL:  jwks,
+		Issuer:   issuer,
+		Audience: audience,
+		Logger:   logger,
 	})
+	if err != nil {
+		logger.Error("set IAM_ISSUER and IAM_AUDIENCE", "err", err)
+		os.Exit(1)
+	}
 
 	srv := &http.Server{
 		Addr:              addr,

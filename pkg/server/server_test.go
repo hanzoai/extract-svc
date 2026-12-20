@@ -17,6 +17,11 @@ import (
 	"time"
 )
 
+const (
+	testIssuer   = "https://hanzo.id"
+	testAudience = "extract-test"
+)
+
 func setupTestServer(t *testing.T) (*Server, *rsa.PrivateKey, func()) {
 	t.Helper()
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -29,7 +34,10 @@ func setupTestServer(t *testing.T) (*Server, *rsa.PrivateKey, func()) {
 		body := map[string]any{"keys": []map[string]any{{"kty": "RSA", "kid": "k1", "alg": "RS256", "n": n, "e": e}}}
 		_ = json.NewEncoder(w).Encode(body)
 	}))
-	s := New(Config{Version: "test", JWKSURL: jwks.URL})
+	s, err := New(Config{Version: "test", JWKSURL: jwks.URL, Issuer: testIssuer, Audience: testAudience})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return s, priv, jwks.Close
 }
 
@@ -39,6 +47,8 @@ func mintToken(t *testing.T, priv *rsa.PrivateKey) string {
 	claims, _ := json.Marshal(map[string]any{
 		"sub":   "u1",
 		"email": "z@hanzo.ai",
+		"iss":   testIssuer,
+		"aud":   testAudience,
 		"exp":   time.Now().Add(time.Hour).Unix(),
 	})
 	payload := base64.RawURLEncoding.EncodeToString(claims)
@@ -161,5 +171,17 @@ func TestExtractURLRejectsNonHTTP(t *testing.T) {
 	s.Handler().ServeHTTP(w, req)
 	if w.Code != 400 {
 		t.Fatalf("status=%d", w.Code)
+	}
+}
+
+func TestNewRefusesAnUnsetIssuerOrAudience(t *testing.T) {
+	for _, cfg := range []Config{
+		{JWKSURL: "http://127.0.0.1:0", Audience: testAudience},
+		{JWKSURL: "http://127.0.0.1:0", Issuer: testIssuer},
+		{JWKSURL: "http://127.0.0.1:0"},
+	} {
+		if s, err := New(cfg); err == nil || s != nil {
+			t.Fatalf("a server was built from %+v", cfg)
+		}
 	}
 }

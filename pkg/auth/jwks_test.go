@@ -53,10 +53,12 @@ func TestVerifyHappy(t *testing.T) {
 	}
 	srv := makeJWKSServer(t, &priv.PublicKey, "k1")
 	defer srv.Close()
-	v := New(srv.URL)
+	v := newVerifier(t, srv.URL)
 	tok := signRS256(t, priv, "k1", map[string]any{
 		"sub":   "u1",
 		"email": "z@hanzo.ai",
+		"iss":   testIssuer,
+		"aud":   testAudience,
 		"exp":   time.Now().Add(time.Hour).Unix(),
 	})
 	c, err := v.Verify(tok)
@@ -72,9 +74,11 @@ func TestVerifyExpired(t *testing.T) {
 	priv, _ := rsa.GenerateKey(rand.Reader, 2048)
 	srv := makeJWKSServer(t, &priv.PublicKey, "k1")
 	defer srv.Close()
-	v := New(srv.URL)
+	v := newVerifier(t, srv.URL)
 	tok := signRS256(t, priv, "k1", map[string]any{
 		"sub": "u1",
+		"iss": testIssuer,
+		"aud": testAudience,
 		"exp": time.Now().Add(-time.Minute).Unix(),
 	})
 	_, err := v.Verify(tok)
@@ -87,8 +91,8 @@ func TestVerifyTamperedSig(t *testing.T) {
 	priv, _ := rsa.GenerateKey(rand.Reader, 2048)
 	srv := makeJWKSServer(t, &priv.PublicKey, "k1")
 	defer srv.Close()
-	v := New(srv.URL)
-	tok := signRS256(t, priv, "k1", map[string]any{"sub": "u1", "exp": time.Now().Add(time.Hour).Unix()})
+	v := newVerifier(t, srv.URL)
+	tok := signRS256(t, priv, "k1", map[string]any{"sub": "u1", "iss": testIssuer, "aud": testAudience, "exp": time.Now().Add(time.Hour).Unix()})
 	// flip a byte in the signature segment
 	parts := strings.Split(tok, ".")
 	sigBytes, _ := base64.RawURLEncoding.DecodeString(parts[2])
@@ -105,8 +109,8 @@ func TestVerifyUnknownKid(t *testing.T) {
 	priv, _ := rsa.GenerateKey(rand.Reader, 2048)
 	srv := makeJWKSServer(t, &priv.PublicKey, "k1")
 	defer srv.Close()
-	v := New(srv.URL)
-	tok := signRS256(t, priv, "k2", map[string]any{"sub": "u1", "exp": time.Now().Add(time.Hour).Unix()})
+	v := newVerifier(t, srv.URL)
+	tok := signRS256(t, priv, "k2", map[string]any{"sub": "u1", "iss": testIssuer, "aud": testAudience, "exp": time.Now().Add(time.Hour).Unix()})
 	_, err := v.Verify(tok)
 	if err == nil {
 		t.Fatal("expected unknown key")
@@ -114,7 +118,7 @@ func TestVerifyUnknownKid(t *testing.T) {
 }
 
 func TestVerifyRejectsHS256(t *testing.T) {
-	v := New("http://127.0.0.1:0")
+	v := newVerifier(t, "http://127.0.0.1:0")
 	// minimal HS256 token shell — should be rejected on alg before fetch.
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
 	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"x"}`))

@@ -17,6 +17,20 @@ import (
 
 var b64 = base64.RawURLEncoding
 
+const (
+	testIssuer   = "https://hanzo.id"
+	testAudience = "extract-test"
+)
+
+func newVerifier(t *testing.T, jwksURL string) *Verifier {
+	t.Helper()
+	v, err := New(jwksURL, testIssuer, testAudience)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
 func akpServer(t *testing.T, keys ...authz.JWK) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -62,12 +76,12 @@ func hdr(alg, kid string) map[string]any {
 }
 
 func claims() map[string]any {
-	return map[string]any{"sub": "u1", "email": "z@hanzo.ai", "owner": "hanzo", "exp": time.Now().Add(time.Hour).Unix()}
+	return map[string]any{"sub": "u1", "email": "z@hanzo.ai", "owner": "hanzo", "iss": testIssuer, "aud": testAudience, "exp": time.Now().Add(time.Hour).Unix()}
 }
 
 func TestMLDSA65AcceptedThroughPublishedAKPKey(t *testing.T) {
 	sk := newKey(t)
-	v := New(akpServer(t, authz.PublicJWK("k1", sk.PublicKey())).URL)
+	v := newVerifier(t, akpServer(t, authz.PublicJWK("k1", sk.PublicKey())).URL)
 	c, err := v.Verify(jws(t, hdr("ML-DSA-65", "k1"), claims(), mldsaSig(t, sk)))
 	if err != nil {
 		t.Fatalf("ML-DSA-65 token refused: %v", err)
@@ -79,7 +93,7 @@ func TestMLDSA65AcceptedThroughPublishedAKPKey(t *testing.T) {
 
 func TestMLDSA65Refusals(t *testing.T) {
 	sk, other := newKey(t), newKey(t)
-	v := New(akpServer(t, authz.PublicJWK("k1", sk.PublicKey())).URL)
+	v := newVerifier(t, akpServer(t, authz.PublicJWK("k1", sk.PublicKey())).URL)
 	good := jws(t, hdr("ML-DSA-65", "k1"), claims(), mldsaSig(t, sk))
 	parts := strings.Split(good, ".")
 	sig, _ := b64.DecodeString(parts[2])
@@ -104,7 +118,7 @@ func TestMLDSA65Refusals(t *testing.T) {
 		"no kid":       jws(t, hdr("ML-DSA-65", ""), claims(), mldsaSig(t, sk)),
 		"unknown kid":  jws(t, hdr("ML-DSA-65", "k2"), claims(), mldsaSig(t, sk)),
 		"signature over other body": jws(t, hdr("ML-DSA-65", "k1"),
-			map[string]any{"sub": "u1", "owner": "admin", "exp": time.Now().Add(time.Hour).Unix()}, fixed(sig)),
+			map[string]any{"sub": "u1", "owner": "admin", "iss": testIssuer, "aud": testAudience, "exp": time.Now().Add(time.Hour).Unix()}, fixed(sig)),
 	}
 	for name, raw := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -117,7 +131,7 @@ func TestMLDSA65Refusals(t *testing.T) {
 
 func TestMLDSA65ContextBoundSignatureRefused(t *testing.T) {
 	sk := newKey(t)
-	v := New(akpServer(t, authz.PublicJWK("k1", sk.PublicKey())).URL)
+	v := newVerifier(t, akpServer(t, authz.PublicJWK("k1", sk.PublicKey())).URL)
 	raw := jws(t, hdr("ML-DSA-65", "k1"), claims(), func(s string) []byte {
 		sig, err := sk.Sign(nil, []byte(s), &mldsa.Options{Context: "x"})
 		if err != nil {
@@ -147,7 +161,7 @@ func TestJWKMutationsResolveNoKey(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			j := authz.PublicJWK("k1", sk.PublicKey())
 			m(&j)
-			if _, err := New(akpServer(t, j).URL).Verify(good); err == nil {
+			if _, err := newVerifier(t, akpServer(t, j).URL).Verify(good); err == nil {
 				t.Fatal("token accepted through a malformed JWK")
 			}
 		})
@@ -158,7 +172,7 @@ func TestBadSiblingDoesNotDenyGoodKey(t *testing.T) {
 	sk := newKey(t)
 	bad := authz.PublicJWK("bad", sk.PublicKey())
 	bad.Alg = "MLDSA65"
-	v := New(akpServer(t, bad, authz.PublicJWK("k1", sk.PublicKey())).URL)
+	v := newVerifier(t, akpServer(t, bad, authz.PublicJWK("k1", sk.PublicKey())).URL)
 	if _, err := v.Verify(jws(t, hdr("ML-DSA-65", "k1"), claims(), mldsaSig(t, sk))); err != nil {
 		t.Fatalf("good key denied by a bad sibling: %v", err)
 	}
