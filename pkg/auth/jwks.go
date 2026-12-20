@@ -1,8 +1,9 @@
 // Package auth verifies bearer JWTs against the Hanzo IAM JWKS
 // endpoint. It is intentionally minimal: ML-DSA-65 (and, until IAM's
-// issuance has moved, RS256 / RS512), 10-minute JWKS cache, no offline
-// mode, no token introspection. If the JWT can't be cryptographically
-// verified against a known key, the request is unauthenticated. Period.
+// issuance has moved, RS256 / RS512), 10-minute JWKS cache (a held set
+// outlives a failed fetch for at most an hour), no token introspection. If
+// the JWT can't be cryptographically verified against a known key, the
+// request is unauthenticated. Period.
 package auth
 
 import (
@@ -29,6 +30,16 @@ const (
 	DefaultJWKSURL   = "https://hanzo.id/v1/iam/.well-known/jwks"
 	jwksCacheTTL     = 10 * time.Minute
 	httpFetchTimeout = 10 * time.Second
+
+	// jwksRefetchFloor is the least time between two fetches of the JWKS, whether
+	// the first succeeded or not: a token naming an unknown kid, or an IAM that is
+	// down, is asked about once per floor, not once per request.
+	jwksRefetchFloor = 10 * time.Second
+	// jwksMaxStale is the oldest a held set may be and still be served after IAM
+	// stops answering: four TTLs, never under an hour (a token lives an hour). Past
+	// it the set holds nothing, so a key IAM removed does not verify for as long as
+	// IAM stays down.
+	jwksMaxStale = max(4*jwksCacheTTL, time.Hour)
 )
 
 // Claims is the small slice of the JWT we care about. Everything else
@@ -52,7 +63,12 @@ type Verifier struct {
 
 	mu      sync.RWMutex
 	keys    map[string]crypto.PublicKey
-	fetched time.Time
+	fetched time.Time // the last fetch that succeeded
+
+	fetchMu sync.Mutex // one fetch at a time; held for the length of the request
+	floor   time.Duration
+	tried   time.Time // the last fetch attempted, whether or not it succeeded
+	lastErr error     // that fetch's outcome
 }
 
 func New(jwksURL string) *Verifier {
@@ -62,6 +78,7 @@ func New(jwksURL string) *Verifier {
 	return &Verifier{
 		jwksURL: jwksURL,
 		httpc:   &http.Client{Timeout: httpFetchTimeout},
+		floor:   jwksRefetchFloor,
 	}
 }
 
@@ -162,6 +179,9 @@ func verifySignature(alg, signing string, sig []byte, key crypto.PublicKey) erro
 	return rsa.VerifyPKCS1v15(pk, h, digest, sig)
 }
 
+// lookupKey returns the key published under kid. The set is fetched again when
+// it is past the TTL or lacks kid, at most once per floor; a fetch that fails keeps
+// the set already held, which is served until it is older than jwksMaxStale.
 func (v *Verifier) lookupKey(kid string) (crypto.PublicKey, error) {
 	v.mu.RLock()
 	fresh := time.Since(v.fetched) < jwksCacheTTL
@@ -170,18 +190,39 @@ func (v *Verifier) lookupKey(kid string) (crypto.PublicKey, error) {
 	if ok && fresh {
 		return k, nil
 	}
-	if err := v.refresh(); err != nil {
-		return nil, err
-	}
+	err := v.refresh()
 	v.mu.RLock()
 	defer v.mu.RUnlock()
+	if v.keys == nil || time.Since(v.fetched) >= jwksMaxStale {
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: kid=%q", ErrUnknownKey, kid)
+	}
 	if k, ok := v.keys[kid]; ok {
 		return k, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	return nil, fmt.Errorf("%w: kid=%q", ErrUnknownKey, kid)
 }
 
+// refresh fetches the JWKS unless one was attempted within the floor, in which
+// case it returns that attempt's outcome. A caller that finds a fetch running
+// waits for it and reuses it.
 func (v *Verifier) refresh() error {
+	v.fetchMu.Lock()
+	defer v.fetchMu.Unlock()
+	if time.Since(v.tried) < v.floor {
+		return v.lastErr
+	}
+	v.tried = time.Now()
+	v.lastErr = v.fetch()
+	return v.lastErr
+}
+
+func (v *Verifier) fetch() error {
 	req, err := http.NewRequest(http.MethodGet, v.jwksURL, nil)
 	if err != nil {
 		return err
