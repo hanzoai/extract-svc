@@ -2,10 +2,7 @@ package server
 
 import (
 	"bytes"
-	"crypto"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -15,27 +12,26 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"hanzo.ai/authz"
 )
 
-func setupTestServer(t *testing.T) (*Server, *rsa.PrivateKey, func()) {
+func setupTestServer(t *testing.T) (*Server, *mldsa.PrivateKey, func()) {
 	t.Helper()
-	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	priv, err := authz.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
 	jwks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		n := base64.RawURLEncoding.EncodeToString(priv.PublicKey.N.Bytes())
-		e := base64.RawURLEncoding.EncodeToString([]byte{0x01, 0x00, 0x01})
-		body := map[string]any{"keys": []map[string]any{{"kty": "RSA", "kid": "k1", "alg": "RS256", "n": n, "e": e}}}
-		_ = json.NewEncoder(w).Encode(body)
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []authz.JWK{authz.PublicJWK("k1", priv.PublicKey())}})
 	}))
 	s := New(Config{Version: "test", JWKSURL: jwks.URL})
 	return s, priv, jwks.Close
 }
 
-func mintToken(t *testing.T, priv *rsa.PrivateKey) string {
+func mintToken(t *testing.T, priv *mldsa.PrivateKey) string {
 	t.Helper()
-	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT","kid":"k1"}`))
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ML-DSA-65","typ":"JWT","kid":"k1"}`))
 	claims, _ := json.Marshal(map[string]any{
 		"sub":   "u1",
 		"email": "z@hanzo.ai",
@@ -43,8 +39,10 @@ func mintToken(t *testing.T, priv *rsa.PrivateKey) string {
 	})
 	payload := base64.RawURLEncoding.EncodeToString(claims)
 	signing := header + "." + payload
-	dig := sha256.Sum256([]byte(signing))
-	sig, _ := rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, dig[:])
+	sig, err := priv.Sign(nil, []byte(signing), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return signing + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
 

@@ -1,8 +1,13 @@
 package auth
 
 import (
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -41,6 +46,12 @@ func jws(t *testing.T, header, payload map[string]any, sig func(signing string) 
 	p, _ := json.Marshal(payload)
 	signing := b64.EncodeToString(h) + "." + b64.EncodeToString(p)
 	return signing + "." + b64.EncodeToString(sig(signing))
+}
+
+// signMLDSA signs claims under kid the way IAM does.
+func signMLDSA(t *testing.T, sk *mldsa.PrivateKey, kid string, c map[string]any) string {
+	t.Helper()
+	return jws(t, hdr(authz.AlgMLDSA65, kid), c, mldsaSig(t, sk))
 }
 
 func mldsaSig(t *testing.T, sk *mldsa.PrivateKey) func(string) []byte {
@@ -161,5 +172,51 @@ func TestBadSiblingDoesNotDenyGoodKey(t *testing.T) {
 	v := New(akpServer(t, bad, authz.PublicJWK("k1", sk.PublicKey())).URL)
 	if _, err := v.Verify(jws(t, hdr("ML-DSA-65", "k1"), claims(), mldsaSig(t, sk))); err != nil {
 		t.Fatalf("good key denied by a bad sibling: %v", err)
+	}
+}
+
+// RS256, ES256 and EdDSA tokens, and RSA/EC/OKP JWKs, are refused: ML-DSA-65 is
+// the only signature IAM issues and the only one read.
+func TestClassicalTokensAndKeysRefused(t *testing.T) {
+	sk := newKey(t)
+	v := New(akpServer(t, authz.PublicJWK("k1", sk.PublicKey())).URL)
+	sig := make([]byte, 256)
+	for _, alg := range []string{"RS256", "RS384", "RS512", "PS256", "ES256", "ES384", "ES512", "EdDSA"} {
+		t.Run(alg, func(t *testing.T) {
+			raw := jws(t, hdr(alg, "k1"), claims(), func(string) []byte { return sig })
+			if _, err := v.Verify(raw); err == nil {
+				t.Fatal("classical token accepted")
+			}
+		})
+	}
+	rk, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ek, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, jwk := range map[string]map[string]any{
+		"rsa jwk": {"kty": "RSA", "kid": "k1", "alg": "RS256", "use": "sig",
+			"n": b64.EncodeToString(rk.N.Bytes()), "e": "AQAB"},
+		"ec jwk": {"kty": "EC", "kid": "k1", "alg": "ES256", "use": "sig", "crv": "P-256",
+			"x": b64.EncodeToString(ek.X.Bytes()), "y": b64.EncodeToString(ek.Y.Bytes())},
+		"okp jwk": {"kty": "OKP", "kid": "k1", "alg": "EdDSA", "use": "sig", "crv": "Ed25519",
+			"x": b64.EncodeToString(ed)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]any{jwk}})
+			}))
+			defer srv.Close()
+			if _, err := New(srv.URL).Verify(signMLDSA(t, sk, "k1", claims())); err == nil {
+				t.Fatal("token verified through a classical JWK")
+			}
+		})
 	}
 }

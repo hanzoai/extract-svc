@@ -5,7 +5,7 @@ go 1.27.1
 require (
 	github.com/ledongthuc/pdf v0.0.0-20250511090121-5959a4027728
 	golang.org/x/net v0.56.0
-	hanzo.ai/authz v1.10.51-0.20261220101423-a40996970c84
+	hanzo.ai/authz v1.10.51-0.20261220101626-53a7034f7202
 	lux.network/metric v1.11.5
 )
 

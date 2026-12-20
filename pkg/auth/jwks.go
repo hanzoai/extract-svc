@@ -1,22 +1,17 @@
 // Package auth verifies bearer JWTs against the Hanzo IAM JWKS
-// endpoint. It is intentionally minimal: ML-DSA-65 (and, until IAM's
-// issuance has moved, RS256 / RS512), 10-minute JWKS cache, no offline
-// mode, no token introspection. If the JWT can't be cryptographically
-// verified against a known key, the request is unauthenticated. Period.
+// endpoint. It is intentionally minimal: ML-DSA-65 only, 10-minute JWKS
+// cache, no offline mode, no token introspection. If the JWT can't be
+// cryptographically verified against a known key, the request is
+// unauthenticated. Period.
 package auth
 
 import (
 	"crypto"
-	"crypto/rsa"
-	"crypto/sha256"
-	"crypto/sha512"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"net/http"
 	"strings"
 	"sync"
@@ -84,7 +79,7 @@ func (v *Verifier) FromRequest(r *http.Request) (*Claims, error) {
 }
 
 // Verify parses the JWT, locates the signing key by `kid`, and
-// validates ML-DSA-65 / RS256 / RS512. exp is enforced; iat is informational.
+// validates ML-DSA-65. exp is enforced; iat is informational.
 func (v *Verifier) Verify(token string) (*Claims, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -110,7 +105,7 @@ func (v *Verifier) Verify(token string) (*Claims, error) {
 	if err := json.Unmarshal(headerB, &hdr); err != nil {
 		return nil, fmt.Errorf("%w: header json: %v", ErrBadToken, err)
 	}
-	if hdr.Alg != authz.AlgMLDSA65 && hdr.Alg != "RS256" && hdr.Alg != "RS512" {
+	if hdr.Alg != authz.AlgMLDSA65 {
 		return nil, fmt.Errorf("%w: %s", ErrAlgNotAllowed, hdr.Alg)
 	}
 	if hdr.Kid == "" {
@@ -121,8 +116,7 @@ func (v *Verifier) Verify(token string) (*Claims, error) {
 		return nil, err
 	}
 
-	signing := parts[0] + "." + parts[1]
-	if verifyErr := verifySignature(hdr.Alg, signing, sigB, key); verifyErr != nil {
+	if verifyErr := authz.SigningMethodMLDSA65.Verify(parts[0]+"."+parts[1], sigB, key); verifyErr != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBadSignature, verifyErr)
 	}
 
@@ -139,27 +133,6 @@ func (v *Verifier) Verify(token string) (*Claims, error) {
 		return nil, ErrExpired
 	}
 	return c, nil
-}
-
-// verifySignature checks sig over the JWS signing input under the key that
-// belongs to alg; a key of another type fails.
-func verifySignature(alg, signing string, sig []byte, key crypto.PublicKey) error {
-	if alg == authz.AlgMLDSA65 {
-		return authz.SigningMethodMLDSA65.Verify(signing, sig, key)
-	}
-	pk, ok := key.(*rsa.PublicKey)
-	if !ok {
-		return errors.New("key is not an RSA key")
-	}
-	h := crypto.SHA256
-	sum := sha256.Sum256([]byte(signing))
-	digest := sum[:]
-	if alg == "RS512" {
-		h = crypto.SHA512
-		s512 := sha512.Sum512([]byte(signing))
-		digest = s512[:]
-	}
-	return rsa.VerifyPKCS1v15(pk, h, digest, sig)
 }
 
 func (v *Verifier) lookupKey(kid string) (crypto.PublicKey, error) {
@@ -203,8 +176,6 @@ func (v *Verifier) refresh() error {
 			Kty string `json:"kty"`
 			Kid string `json:"kid"`
 			Pub string `json:"pub"`
-			N   string `json:"n"`
-			E   string `json:"e"`
 			Use string `json:"use"`
 			Alg string `json:"alg"`
 		} `json:"keys"`
@@ -214,39 +185,13 @@ func (v *Verifier) refresh() error {
 	}
 	keys := map[string]crypto.PublicKey{}
 	for _, k := range doc.Keys {
-		if k.Kid == "" || (k.Use != "" && k.Use != "sig") {
+		if k.Kid == "" {
 			continue
 		}
-		if k.Kty == authz.KtyAKP {
-			// A malformed AKP entry yields no key; it never fails the set.
-			if pk, err := (authz.JWK{Kty: k.Kty, Alg: k.Alg, Use: k.Use, Kid: k.Kid, Pub: k.Pub}).PublicKey(); err == nil {
-				keys[k.Kid] = pk
-			}
-			continue
-		}
-		if k.Kty != "RSA" {
-			continue
-		}
-		nBytes, err := base64.RawURLEncoding.DecodeString(k.N)
-		if err != nil {
-			// some providers emit standard base64; tolerate both
-			if nBytes, err = base64.StdEncoding.DecodeString(k.N); err != nil {
-				continue
-			}
-		}
-		eBytes, err := base64.RawURLEncoding.DecodeString(k.E)
-		if err != nil {
-			if eBytes, err = base64.StdEncoding.DecodeString(k.E); err != nil {
-				continue
-			}
-		}
-		// `e` is typically 3 bytes (0x010001). Pad to 8 to use binary.BigEndian.
-		var padded [8]byte
-		copy(padded[8-len(eBytes):], eBytes)
-		e := int(binary.BigEndian.Uint64(padded[:]))
-		keys[k.Kid] = &rsa.PublicKey{
-			N: new(big.Int).SetBytes(nBytes),
-			E: e,
+		// A key that is not an ML-DSA-65 AKP signing key resolves to nothing;
+		// it never fails the set.
+		if pk, err := (authz.JWK{Kty: k.Kty, Alg: k.Alg, Use: k.Use, Kid: k.Kid, Pub: k.Pub}).PublicKey(); err == nil {
+			keys[k.Kid] = pk
 		}
 	}
 	v.mu.Lock()

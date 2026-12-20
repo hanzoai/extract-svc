@@ -31,8 +31,8 @@ Format detection is by magic bytes, not filename. Filenames are advisory only.
 
 All routes are under `/v1/`. Auth is required on extraction endpoints: bearer
 JWT issued by Hanzo IAM, verified against the IAM JWKS (`IAM_JWKS_URL`,
-default `https://hanzo.id/v1/iam/.well-known/jwks`). RS256 and RS512 are accepted;
-HS* and `none` are rejected.
+default `https://hanzo.id/v1/iam/.well-known/jwks`). Only ML-DSA-65 is accepted;
+every other alg, `none` and HS* included, is rejected.
 
 ### `GET /v1/health`
 
