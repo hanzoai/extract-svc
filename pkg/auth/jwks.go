@@ -1,8 +1,8 @@
 // Package auth verifies bearer JWTs against the Hanzo IAM JWKS
-// endpoint. It is intentionally minimal: RS256 / RS512 only, 10-minute
-// JWKS cache, no offline mode, no token introspection. If the JWT
-// can't be cryptographically verified against a known key, the
-// request is unauthenticated. Period.
+// endpoint. It is intentionally minimal: ML-DSA-65 (and, until IAM's
+// issuance has moved, RS256 / RS512), 10-minute JWKS cache, no offline
+// mode, no token introspection. If the JWT can't be cryptographically
+// verified against a known key, the request is unauthenticated. Period.
 package auth
 
 import (
@@ -15,13 +15,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"math/big"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"hanzo.ai/authz"
 )
 
 const (
@@ -50,7 +51,7 @@ type Verifier struct {
 	httpc   *http.Client
 
 	mu      sync.RWMutex
-	keys    map[string]*rsa.PublicKey
+	keys    map[string]crypto.PublicKey
 	fetched time.Time
 }
 
@@ -83,7 +84,7 @@ func (v *Verifier) FromRequest(r *http.Request) (*Claims, error) {
 }
 
 // Verify parses the JWT, locates the signing key by `kid`, and
-// validates RS256 / RS512. exp is enforced; iat is informational.
+// validates ML-DSA-65 / RS256 / RS512. exp is enforced; iat is informational.
 func (v *Verifier) Verify(token string) (*Claims, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -109,35 +110,19 @@ func (v *Verifier) Verify(token string) (*Claims, error) {
 	if err := json.Unmarshal(headerB, &hdr); err != nil {
 		return nil, fmt.Errorf("%w: header json: %v", ErrBadToken, err)
 	}
-	if hdr.Alg != "RS256" && hdr.Alg != "RS512" {
+	if hdr.Alg != authz.AlgMLDSA65 && hdr.Alg != "RS256" && hdr.Alg != "RS512" {
 		return nil, fmt.Errorf("%w: %s", ErrAlgNotAllowed, hdr.Alg)
+	}
+	if hdr.Kid == "" {
+		return nil, fmt.Errorf("%w: token names no key id", ErrUnknownKey)
 	}
 	key, err := v.lookupKey(hdr.Kid)
 	if err != nil {
 		return nil, err
 	}
 
-	signed := []byte(parts[0] + "." + parts[1])
-	var h hash.Hash
-	var algo int
-	if hdr.Alg == "RS256" {
-		h = sha256.New()
-		algo = 256
-	} else {
-		h = sha512.New()
-		algo = 512
-	}
-	if _, err := h.Write(signed); err != nil {
-		return nil, fmt.Errorf("%w: hash: %v", ErrBadToken, err)
-	}
-	digest := h.Sum(nil)
-	var verifyErr error
-	if algo == 256 {
-		verifyErr = rsa.VerifyPKCS1v15(key, crypto.SHA256, digest, sigB)
-	} else {
-		verifyErr = rsa.VerifyPKCS1v15(key, crypto.SHA512, digest, sigB)
-	}
-	if verifyErr != nil {
+	signing := parts[0] + "." + parts[1]
+	if verifyErr := verifySignature(hdr.Alg, signing, sigB, key); verifyErr != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBadSignature, verifyErr)
 	}
 
@@ -156,7 +141,28 @@ func (v *Verifier) Verify(token string) (*Claims, error) {
 	return c, nil
 }
 
-func (v *Verifier) lookupKey(kid string) (*rsa.PublicKey, error) {
+// verifySignature checks sig over the JWS signing input under the key that
+// belongs to alg; a key of another type fails.
+func verifySignature(alg, signing string, sig []byte, key crypto.PublicKey) error {
+	if alg == authz.AlgMLDSA65 {
+		return authz.SigningMethodMLDSA65.Verify(signing, sig, key)
+	}
+	pk, ok := key.(*rsa.PublicKey)
+	if !ok {
+		return errors.New("key is not an RSA key")
+	}
+	h := crypto.SHA256
+	sum := sha256.Sum256([]byte(signing))
+	digest := sum[:]
+	if alg == "RS512" {
+		h = crypto.SHA512
+		s512 := sha512.Sum512([]byte(signing))
+		digest = s512[:]
+	}
+	return rsa.VerifyPKCS1v15(pk, h, digest, sig)
+}
+
+func (v *Verifier) lookupKey(kid string) (crypto.PublicKey, error) {
 	v.mu.RLock()
 	fresh := time.Since(v.fetched) < jwksCacheTTL
 	k, ok := v.keys[kid]
@@ -171,13 +177,6 @@ func (v *Verifier) lookupKey(kid string) (*rsa.PublicKey, error) {
 	defer v.mu.RUnlock()
 	if k, ok := v.keys[kid]; ok {
 		return k, nil
-	}
-	// Some IAM deployments serve a single key without `kid` — accept
-	// that only when there is exactly one key in the set.
-	if kid == "" && len(v.keys) == 1 {
-		for _, k := range v.keys {
-			return k, nil
-		}
 	}
 	return nil, fmt.Errorf("%w: kid=%q", ErrUnknownKey, kid)
 }
@@ -203,6 +202,7 @@ func (v *Verifier) refresh() error {
 		Keys []struct {
 			Kty string `json:"kty"`
 			Kid string `json:"kid"`
+			Pub string `json:"pub"`
 			N   string `json:"n"`
 			E   string `json:"e"`
 			Use string `json:"use"`
@@ -212,8 +212,18 @@ func (v *Verifier) refresh() error {
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return fmt.Errorf("jwks json: %w", err)
 	}
-	keys := map[string]*rsa.PublicKey{}
+	keys := map[string]crypto.PublicKey{}
 	for _, k := range doc.Keys {
+		if k.Kid == "" || (k.Use != "" && k.Use != "sig") {
+			continue
+		}
+		if k.Kty == authz.KtyAKP {
+			// A malformed AKP entry yields no key; it never fails the set.
+			if pk, err := (authz.JWK{Kty: k.Kty, Alg: k.Alg, Use: k.Use, Kid: k.Kid, Pub: k.Pub}).PublicKey(); err == nil {
+				keys[k.Kid] = pk
+			}
+			continue
+		}
 		if k.Kty != "RSA" {
 			continue
 		}
