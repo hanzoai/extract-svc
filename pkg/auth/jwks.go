@@ -25,8 +25,8 @@ import (
 )
 
 const (
-	DefaultJWKSURL  = "https://hanzo.id/v1/iam/.well-known/jwks"
-	jwksCacheTTL    = 10 * time.Minute
+	DefaultJWKSURL   = "https://hanzo.id/v1/iam/.well-known/jwks"
+	jwksCacheTTL     = 10 * time.Minute
 	httpFetchTimeout = 10 * time.Second
 )
 

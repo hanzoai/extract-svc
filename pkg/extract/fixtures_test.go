@@ -112,11 +112,11 @@ func buildXLSX() []byte {
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
 </Relationships>`
 	return buildZip(map[string]string{
-		"[Content_Types].xml":     ct,
-		"_rels/.rels":             rels,
-		"xl/workbook.xml":         wb,
+		"[Content_Types].xml":      ct,
+		"_rels/.rels":              rels,
+		"xl/workbook.xml":          wb,
 		"xl/worksheets/sheet1.xml": sheet,
-		"xl/sharedStrings.xml":    ss,
+		"xl/sharedStrings.xml":     ss,
 	})
 }
 

@@ -81,4 +81,3 @@ func envOr(k, def string) string {
 	}
 	return def
 }
-
