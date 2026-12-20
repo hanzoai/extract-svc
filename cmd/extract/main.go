@@ -47,7 +47,7 @@ func main() {
 		Logger:   logger,
 	})
 	if err != nil {
-		logger.Error("set IAM_ISSUER and IAM_AUDIENCE", "err", err)
+		logger.Error("set IAM_ISSUER and IAM_AUDIENCE, each a comma-separated list", "err", err)
 		os.Exit(1)
 	}
 

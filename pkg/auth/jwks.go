@@ -28,7 +28,7 @@ import (
 )
 
 const (
-	DefaultJWKSURL   = "https://hanzo.id/v1/iam/.well-known/jwks"
+	DefaultJWKSURL   = "https://hanzo.ai/v1/iam/.well-known/jwks"
 	jwksCacheTTL     = 10 * time.Minute
 	httpFetchTimeout = 10 * time.Second
 
@@ -60,7 +60,7 @@ type Claims struct {
 // Verifier is safe for concurrent use. Construct via New().
 type Verifier struct {
 	jwksURL   string
-	issuer    string
+	issuers   []string
 	audiences []string
 	httpc     *http.Client
 
@@ -74,13 +74,15 @@ type Verifier struct {
 	lastErr error     // that fetch's outcome
 }
 
-// New returns a verifier that accepts only tokens whose iss is issuer and whose
-// aud names one of audience, a comma-separated list (spaces and tabs around an
-// item are dropped, empty items are ignored). Both are required: a verifier that
-// skips either check accepts a token minted for another service.
+// New returns a verifier that accepts only tokens whose iss is one of issuer and
+// whose aud names one of audience. Each is a comma-separated list (spaces and tabs
+// around an item are dropped, empty items are ignored) and each item is matched
+// exactly. Both are required: a verifier that skips either check accepts a token
+// minted for another service.
 func New(jwksURL, issuer, audience string) (*Verifier, error) {
-	audiences := audienceList(audience)
-	if issuer == "" || len(audiences) == 0 {
+	issuers := csvList(issuer)
+	audiences := csvList(audience)
+	if len(issuers) == 0 || len(audiences) == 0 {
 		return nil, ErrNoPin
 	}
 	if jwksURL == "" {
@@ -88,7 +90,7 @@ func New(jwksURL, issuer, audience string) (*Verifier, error) {
 	}
 	return &Verifier{
 		jwksURL:   jwksURL,
-		issuer:    issuer,
+		issuers:   issuers,
 		audiences: audiences,
 		httpc:     &http.Client{Timeout: httpFetchTimeout},
 		floor:     jwksRefetchFloor,
@@ -175,7 +177,7 @@ func (v *Verifier) Verify(token string) (*Claims, error) {
 	if time.Now().Unix() >= c.Expires {
 		return nil, ErrExpired
 	}
-	if c.Issuer != v.issuer {
+	if !slices.Contains(v.issuers, c.Issuer) {
 		return nil, ErrWrongIssuer
 	}
 	if !audienceNames(c.Audience, v.audiences) {
@@ -184,9 +186,9 @@ func (v *Verifier) Verify(token string) (*Claims, error) {
 	return c, nil
 }
 
-// audienceList splits a comma-separated list, trimming ASCII space and tab
+// csvList splits a comma-separated list, trimming ASCII space and tab
 // around each item and dropping the empty ones.
-func audienceList(list string) []string {
+func csvList(list string) []string {
 	var out []string
 	for _, item := range strings.Split(list, ",") {
 		if item = strings.Trim(item, " \t"); item != "" {
@@ -343,6 +345,11 @@ func (v *Verifier) fetch() error {
 			N: new(big.Int).SetBytes(nBytes),
 			E: e,
 		}
+	}
+	if len(keys) == 0 {
+		// An answer with no usable key is a failed read: the set already held stays,
+		// and ages toward jwksMaxStale, instead of being replaced by nothing.
+		return errors.New("jwks fetch: no usable signing keys")
 	}
 	v.mu.Lock()
 	v.keys = keys
